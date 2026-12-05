@@ -3803,6 +3803,7 @@ export const frOverrides = {
     loading: 'Chargement…',
     loadMore: 'Charger plus',
     loadCount: step => `Charger ${step} de plus`,
+    selectedCount: count => `${count} sélectionnées`,
     messageCount: count => `${count} ${count === 1 ? 'message' : 'messages'}`,
     toolCallCount: count => `${count} ${count === 1 ? "appel d'outil" : "appels d'outil"}`,
     row: {
@@ -3824,6 +3825,8 @@ export const frOverrides = {
       openInSplit: 'Ouvrir en split',
       copyIdFailed: "Impossible de copier l'ID de session",
       sessionActions: 'Actions de session',
+      selectedCount: count => `${count} sélectionnée(s)`,
+      clearSelection: 'Effacer la sélection',
       sessionRunning: 'Session en cours',
       needsInput: 'Nécessite votre saisie',
       waitingForAnswer: 'En attente de votre réponse',

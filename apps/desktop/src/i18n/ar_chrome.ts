@@ -255,6 +255,8 @@ export const arChrome = {
       noColor: 'بلا لون',
       menuAddFolder: 'إضافة مجلد',
       menuSetActive: 'تعيين كنشط',
+      menuPinToTop: 'تثبيت في الأعلى',
+      menuUnpin: 'إلغاء التثبيت',
       menuDelete: 'حذف',
       reveal: 'إظهار في المجلد',
       copyPath: 'نسخ المسار',
@@ -304,6 +306,7 @@ export const arChrome = {
     loading: 'جار التحميل...',
     loadMore: 'تحميل المزيد',
     loadCount: step => `تحميل ${step} أخرى`,
+    selectedCount: count => `تم تحديد ${count}`,
     row: {
       pin: 'تثبيت',
       unpin: 'إلغاء التثبيت',
@@ -321,6 +324,8 @@ export const arChrome = {
       copyIdFailed: 'فشل نسخ المعرف',
 
       sessionActions: 'إجراءات الجلسة',
+      selectedCount: count => `${count} محدد`,
+      clearSelection: 'مسح التحديد',
       sessionRunning: 'الجلسة تعمل',
       needsInput: 'تحتاج إدخالا',
       waitingForAnswer: 'بانتظار إجابة',

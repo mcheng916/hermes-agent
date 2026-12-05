@@ -2339,6 +2339,7 @@ export const jaOverrides = {
     loading: '読み込み中…',
     loadMore: 'さらに読み込む',
     loadCount: step => `さらに ${step} 件を読み込む`,
+    selectedCount: count => `${count} 件選択中`,
     messageCount: count => `${count} 件のメッセージ`,
     toolCallCount: count => `${count} 件のツール呼び出し`,
     row: {
@@ -2358,6 +2359,8 @@ export const jaOverrides = {
       copyIdFailed: 'セッション ID をコピーできませんでした',
 
       sessionActions: 'セッションアクション',
+      selectedCount: count => `${count} 件を選択中`,
+      clearSelection: '選択を解除',
       sessionRunning: 'セッション実行中',
       needsInput: '入力が必要です',
       waitingForAnswer: '回答を待っています',

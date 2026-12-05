@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 
 import { $apiRequestScope, ambientOwnerConnectionId } from '@/api/client'
 import { mutateSessionHttp } from '@/api/sessions'
@@ -33,6 +33,7 @@ import { ArchiveOff } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { exportSession } from '@/lib/session-export'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import {
@@ -83,6 +84,8 @@ import { usePortalShell } from '@/store/shell-variant'
 import { canOpenSessionInTerminal, canOpenSessionWindow, openSessionInTerminal } from '@/store/windows'
 
 import type { SessionTitleResponse } from '../../types'
+
+import { $sidebarRowSelection } from './selection'
 
 // Rename a session, preferring the gateway's session.title RPC over REST.
 //
@@ -195,6 +198,11 @@ export async function renameSessionPreferringRpc(
 interface SessionActions {
   sessionId: string
   title: string
+  /** The row's multi-selection identity (selection.ts `sidebarRowKey` /
+   *  `sessionRowKey`). When the row is part of a 2+ row selection, the right
+   *  menu escalates Archive/Delete into batch verbs acting on every selected
+   *  row. Surfaces that are not sidebar rows (tabs, the chat header) omit it. */
+  rowKey?: string
   pinned?: boolean
   /** Backend-derived read state — drives the Mark as unread/read label. */
   unread?: boolean
@@ -317,6 +325,7 @@ function PortalMoveToProjectItems({
   const liveRows = useStore($sessions)
   const hydratedRows = useStore($portalProjectSessions)
   const carried = useStore($portalCarriedSessions)
+
   const owner = {
     connectionId: ownerRoute?.connectionId ?? null,
     profile: ownerRoute?.targetProfile || ownerRoute?.profile || profile || 'default'
@@ -329,17 +338,26 @@ function PortalMoveToProjectItems({
 
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
-  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)
+
+  const backendSupportsProjectId = ownerSupportsProjectMembership(
+    owner,
+    session ? [session] : undefined,
+    backendSupport
+  )
+
   const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
+
   const sessionProbe = {
     cwd: session?.cwd,
     id: sessionId,
     ...(session && Object.hasOwn(session, 'project_id') ? { project_id: session.project_id } : {})
   }
+
   const currentProjectId = resolvePortalProjectForSession(entry, sessionProbe, undefined, {
     backendSupportsProjectId,
     optimistic
   })
+
   const activeProjects = entry.projects.filter(project => !project.archived)
 
   return (
@@ -357,9 +375,11 @@ function PortalMoveToProjectItems({
               }
 
               triggerHaptic('selection')
+
               const previousProject = currentProjectId
                 ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
                 : null
+
               const prior = {
                 backendSupported: backendSupportsProjectId,
                 fallbackProject: previousProject,
@@ -368,6 +388,7 @@ function PortalMoveToProjectItems({
                   : { localProjectId: project.id, storedProjectId: null },
                 storedProjectId: session?.project_id
               }
+
               void moveSessionToPortalProjectSynced(owner, sessionId, project).then(ok => {
                 if (!ok) {
                   return
@@ -400,15 +421,18 @@ function PortalMoveToProjectItems({
         <kit.Item
           onSelect={() => {
             triggerHaptic('selection')
+
             const previousProject = currentProjectId
               ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
               : null
+
             const prior = {
               backendSupported: backendSupportsProjectId,
               fallbackProject: previousProject,
               movedTo: { storedProjectId: DETACHED_PORTAL_PROJECT },
               storedProjectId: session?.project_id
             }
+
             void moveSessionToPortalProjectSynced(owner, sessionId, null, { detach: true }).then(ok => {
               if (!ok) {
                 return
@@ -448,6 +472,7 @@ function PortalMoveToProjectItems({
     </>
   )
 }
+
 function matchesAmbientSessionOwner(ownerRoute: SessionOwnerRoute | undefined, profile: string | null): boolean {
   return (
     !ownerRoute ||
@@ -474,9 +499,23 @@ function sessionActionScope(
   }
 }
 
+/** What a batch verb does to the row-selection keys. The sidebar containers
+ *  (classic ChatSidebar, PortalSidebar) resolve row keys to their own session
+ *  rows and dispatch the SAME per-session verb each row uses (fire-and-forget,
+ *  reports its own failures), then clear the selection. Provided once per
+ *  shell, consumed by every row's menu through the React tree (Radix portals
+ *  keep context). */
+export interface RowSelectionBatchActions {
+  archiveRows: (keys: ReadonlySet<string>) => void
+  deleteRows: (keys: ReadonlySet<string>) => void
+}
+
+export const RowSelectionBatchActionsContext = createContext<RowSelectionBatchActions | null>(null)
+
 function useSessionActions({
   sessionId,
   title,
+  rowKey,
   pinned = false,
   unread = false,
   archived = false,
@@ -500,6 +539,20 @@ function useSessionActions({
   const portal = usePortalShell()
 
   const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, scope.profile)
+  // Batch mode: this row is a member of a 2+ row multi-selection, and the
+  // surrounding sidebar provides the batch verbs. Archive and Delete then act
+  // on EVERY selected row (labels carry the count); the single-row items
+  // (rename, pin, branch, export, …) keep addressing the right-clicked row.
+  const batchActions = useContext(RowSelectionBatchActionsContext)
+
+  const batchCount = useStoreSelector($sidebarRowSelection, selection =>
+    rowKey && batchActions && selection.selected.has(rowKey) && selection.selected.size > 1
+      ? selection.selected.size
+      : 0
+  )
+
+  const batchLabel = (label: string) => (batchCount > 0 ? `${label} (${batchCount})` : label)
+  const runBatch = (action: (keys: ReadonlySet<string>) => void) => action($sidebarRowSelection.get().selected)
   const [renameOpen, setRenameOpen] = useState(false)
   // The rename item opens a Dialog. When a menu closes, Radix restores focus to
   // its trigger — for a sidebar row that trigger is the row's own <button>, so
@@ -745,9 +798,16 @@ function useSessionActions({
       // glyph the Settings → Archived Chats restore button already uses.
       icon: archived ? undefined : 'archive',
       iconNode: archived ? <ArchiveOff className="size-3.5" /> : undefined,
-      label: archived ? r.unarchive : r.archive,
+      label: batchLabel(archived ? r.unarchive : r.archive),
       onSelect: () => {
         triggerHaptic('selection')
+
+        if (batchCount > 0 && batchActions) {
+          runBatch(batchActions.archiveRows)
+
+          return
+        }
+
         onArchive?.()
       }
     }),
@@ -755,7 +815,7 @@ function useSessionActions({
       className: 'text-destructive focus:text-destructive',
       disabled: !onDelete,
       icon: 'trash',
-      label: t.common.delete,
+      label: batchLabel(t.common.delete),
       onSelect: () => {
         triggerHaptic('warning')
 
@@ -865,11 +925,19 @@ function useSessionActions({
   const deleteDialog = (
     <DeleteSessionDialog
       onConfirm={() => {
+        if (batchCount > 0 && batchActions) {
+          runBatch(batchActions.deleteRows)
+
+          return
+        }
+
         onDelete?.()
       }}
       onOpenChange={setDeleteOpen}
       open={deleteOpen}
-      sessionTitle={title}
+      // Batch mode confirms against the count, not the right-clicked title —
+      // "…permanently delete “4 selected”. …"
+      sessionTitle={batchCount > 0 ? t.sidebar.selectedCount(batchCount) : title}
     />
   )
 
@@ -1025,7 +1093,9 @@ function RenameSessionDialog({
       // Same all-slices resolution as above: a messaging row's rename must
       // carry its owning bot profile, not the ambient gateway profile.
       const targetProfile =
-        (profile ?? '').trim() || ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile || undefined
+        (profile ?? '').trim() ||
+        ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile ||
+        undefined
 
       const result = await renameSessionPreferringRpc(sessionId, next, targetProfile, ownerRoute)
       const finalTitle = result.title || next || ''

@@ -120,6 +120,13 @@ def _(rid, params, pdb, conn) -> dict:
     return _ok(rid, {"active_id": pdb.get_active_id(conn)})
 
 
+@_projects_method("projects.set_pinned")
+def _(rid, params, pdb, conn) -> dict:
+    proj = _require_project(pdb, conn, params)
+    pdb.set_pinned(conn, proj.id, bool(params.get("pinned")))
+    return _ok(rid, {"project": pdb.get_project(conn, proj.id).to_dict()})
+
+
 @_projects_method("projects.for_cwd")
 def _(rid, params, pdb, conn) -> dict:
     cwd = _completion_cwd(
@@ -329,7 +336,12 @@ _MESSAGING_SESSION_SOURCES = (
     "photon", "homeassistant", "email", "sms", "webhook", "api_server", "weixin", "wecom", "qqbot",
     "yuanbao", "dingtalk", "feishu",
 )
-_PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", *_MESSAGING_SESSION_SOURCES]
+# Fork divergence (desktop.pin_multiselect): after the Discord→Desktop migration the desktop
+# renders no per-platform Messaging section, and messaging-sourced sessions are ordinary chat
+# data re-homed into projects (vault: ai/hermes/discord-hermes-migration.md). Upstream's blanket
+# exclusion of _MESSAGING_SESSION_SOURCES left every project node empty; hide only internal
+# automation here.
+_PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot"]
 
 
 def _project_tree_row(entry) -> dict:

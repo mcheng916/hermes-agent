@@ -2937,6 +2937,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     loading: string
     loadMore: string
     loadCount: (step: number) => string
+    /** Section-header badge while a multi-selection is live ("3 selected"). */
+    selectedCount: (count: number) => string
     messageCount: (count: number) => string
     toolCallCount: (count: number) => string
     row: {
@@ -2958,6 +2960,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       openInSplit: string
       copyIdFailed: string
       sessionActions: string
+      /** Bulk bar: "3 selected". */
+      selectedCount: (count: number) => string
+      /** Bulk bar: drop the multi-selection without touching the sessions. */
+      clearSelection: string
       sessionRunning: string
       needsInput: string
       waitingForAnswer: string

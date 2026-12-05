@@ -185,6 +185,8 @@ import {
   SidebarSessionSkeletons,
   SidebarStorageCorruptNotice
 } from './section-states'
+import { $sidebarRowSelection, EMPTY_ROW_SELECTION, sidebarRowKey } from './selection'
+import { type RowSelectionBatchActions, RowSelectionBatchActionsContext } from './session-actions-menu'
 import { buildSessionByAnyId, resolvePinnedSessions } from './session-index'
 import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
@@ -329,6 +331,36 @@ export function ChatSidebar({
   const { t } = useI18n()
   const s = t.sidebar
   const { pathname } = useLocation()
+  // Multi-selection (shift/⌘ click on session rows). The rows own the atom's
+  // mutations; the sidebar reads it for the count badge and answers Escape.
+  const rowSelection = useStore($sidebarRowSelection)
+  const selectionCount = rowSelection.selected.size
+
+  useEffect(() => {
+    if (selectionCount === 0) {
+      return
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') {
+        return
+      }
+
+      // Escape inside a text field (rename inline, search) belongs to that
+      // field; the selection waits for the next one.
+      const target = event.target as HTMLElement | null
+
+      if (target && (target.isContentEditable || /^(input|textarea|select)$/i.test(target.tagName))) {
+        return
+      }
+
+      $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
+    }
+
+    document.addEventListener('keydown', onKeyDown)
+
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [selectionCount])
   // Contributed nav rows (plugins pairing a page with a sidebar entry) render
   // below the built-ins with the same chrome; active = at their route.
   const navContributions = useContributions(SIDEBAR_NAV_AREA)
@@ -399,6 +431,45 @@ export function ChatSidebar({
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   const currentView = focusedSessionIsTile ? 'chat' : routeView
   const sessions = useStore($sessions)
+
+  // The selection atom holds `(profile, id)` row keys; the bulk bar needs the
+  // sessions behind them for the per-session archive verb's row lookup.
+  const sessionByRowKey = useMemo(() => {
+    const map = new Map<string, SessionInfo>()
+
+    for (const session of [...sessions, ...archivedSessions]) {
+      map.set(sidebarRowKey(session), session)
+    }
+
+    return map
+  }, [sessions, archivedSessions])
+
+  // Bulk verbs for the selection: same per-session callback the row's ⋯ menu
+  // uses, in click order. The verb is fire-and-forget from here (void return,
+  // reports its own failures), so the selection clears up front. Provided to
+  // every row's menu via context so a right-click during a multi-selection
+  // archives/deletes the WHOLE selection, not just the clicked row.
+  const rowBatchActions = useMemo<RowSelectionBatchActions>(() => {
+    const dispatch = (keys: ReadonlySet<string>, verb: (id: string, session?: SessionInfo) => void) => {
+      const list = [...keys]
+
+      $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
+
+      for (const key of list) {
+        const session = sessionByRowKey.get(key)
+
+        verb(session?.id ?? key.slice(key.indexOf('::') + 2), session)
+      }
+    }
+
+    return {
+      archiveRows: keys => dispatch(keys, onArchiveSession),
+      deleteRows: keys => dispatch(keys, onDeleteSession)
+    }
+  }, [sessionByRowKey, onArchiveSession, onDeleteSession])
+
+  const archiveSelectedRows = () => rowBatchActions.archiveRows($sidebarRowSelection.get().selected)
+
   const cronSessions = useStore($cronSessions)
   const cronJobs = useStore($cronJobs)
   const messagingSessions = useStore($messagingSessions)
@@ -1463,6 +1534,7 @@ export function ChatSidebar({
     )
 
   return (
+    <RowSelectionBatchActionsContext.Provider value={rowBatchActions}>
     <Sidebar
       className={cn(
         // Visibility is the layout tree's job (a hidden zone is display:none;
@@ -1473,6 +1545,12 @@ export function ChatSidebar({
         'border-(--sidebar-edge-border) bg-(--ui-sidebar-surface-background) opacity-100'
       )}
       collapsible="none"
+        // One shift-click range scope per sidebar instance: the visible row
+        // order is read from this subtree's DOM, so ranges respect collapsed
+        // sections, show-more caps, and the virtualizer's window (see
+        // `visibleSidebarRowKeys`). Hidden zones are display:none and never the
+        // click's closest() match, so twins in other zones can't leak in.
+        data-sidebar-selection-scope=""
       data-tip-region=""
       data-tour="sessions-sidebar"
     >
@@ -1839,7 +1917,29 @@ export function ChatSidebar({
                 }
                 label={sessionsLabel}
                 labelMeta={
-                  worktreeGroupingActive ? (
+                    // While a multi-selection is live the header carries the
+                    // minimal bulk affordance — count + Archive + Clear — in
+                    // its existing meta slot (richer batch verbs are a later
+                    // follow-up).
+                    selectionCount > 1 ? (
+                      <span className="flex items-center gap-2">
+                        <span className="tabular-nums">{s.selectedCount(selectionCount)}</span>
+                        <button
+                          className="text-(--ui-text-tertiary) hover:text-foreground"
+                          onClick={archiveSelectedRows}
+                          type="button"
+                        >
+                          {s.row.archive}
+                        </button>
+                        <button
+                          className="text-(--ui-text-tertiary) hover:text-foreground"
+                          onClick={() => $sidebarRowSelection.set(EMPTY_ROW_SELECTION)}
+                          type="button"
+                        >
+                          {s.row.clearSelection}
+                        </button>
+                      </span>
+                    ) : worktreeGroupingActive ? (
                     reposScanning && !projectsSkeletonVisible ? (
                       <GlyphSpinner ariaLabel={s.loading} className="text-[0.6875rem] text-(--ui-text-quaternary)" />
                     ) : undefined
@@ -1966,6 +2066,7 @@ export function ChatSidebar({
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
       <WorktreeDialog />
     </Sidebar>
+    </RowSelectionBatchActionsContext.Provider>
   )
 }
 

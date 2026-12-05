@@ -6,6 +6,7 @@ import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, use
 
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
+import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
   $portalAgentChatOrder,
@@ -52,6 +53,8 @@ import { ProjectDialog } from '../project-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
 import { SidebarLoadErrorState, SidebarSessionSkeletons, SidebarStorageCorruptNotice } from '../section-states'
+import { $sidebarRowSelection, EMPTY_ROW_SELECTION } from '../selection'
+import { type RowSelectionBatchActions, RowSelectionBatchActionsContext } from '../session-actions-menu'
 import { SimplifiedAgentList } from '../simplified-agent-list'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
@@ -226,10 +229,12 @@ function resolveAgentProjectSessions(
       options?.owner && options.optimisticMap
         ? options.optimisticMap[portalOptimisticKey(options.owner, row.id)]
         : undefined
+
     const pid = resolvePortalProjectForSession(agentProjects, row, backendOwnerMap, {
       backendSupportsProjectId: options?.backendSupportsProjectId,
       optimistic
     })
+
     map.set(row.id, pid)
 
     if (!pid) {
@@ -311,15 +316,18 @@ function buildAgentChatLimits(params: {
     const allAgentSessionsById = new Map(rawAgentSessions.map(row => [row.id, row]))
     // Pinned chats live in the Pinned section alone: they never spend an agent's rows or its cap.
     const agentSessions = rawAgentSessions.filter(row => !params.pinnedKeys.has(sessionRowKey(row)))
+
     const resolved = resolveAgentProjectSessions(agentProjects, agentSessions, backendOwnerMap, {
       backendSupportsProjectId,
       optimisticMap: params.optimisticMap,
       owner
     })
+
     resolvedProjectsByAgent.set(agentKey(agent), resolved.map)
 
     if (!isOpen) {
       collapsedAgentCount += 1
+
       continue
     }
 
@@ -327,6 +335,7 @@ function buildAgentChatLimits(params: {
 
     for (const project of agentProjects.projects) {
       const loaded = agentSessions.filter(row => resolved.map.get(row.id) === project.id)
+
       const view = mergePortalProjectView({
         agentProjects,
         allAgentSessionsById,
@@ -347,6 +356,7 @@ function buildAgentChatLimits(params: {
         removedIds: params.removedIds,
         searching: false
       })
+
       projectCounts.set(project.id, view.count)
     }
 
@@ -365,6 +375,7 @@ function buildAgentChatLimits(params: {
   }
 
   const projectPx = projectRowsOverhead * (params.compact ? 32 : 40)
+
   const dynamicLimits = computeAgentChatLimits({
     agentsViewportHeight: params.agentsViewportHeight > 0 ? Math.max(0, params.agentsViewportHeight - projectPx) : 0,
     availableHeight: Math.max(0, params.sectionsHeight - projectPx),
@@ -474,6 +485,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     return () => window.clearTimeout(timer)
   }, [gatewayState])
+
   const {
     t,
     all,
@@ -521,6 +533,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const activeConnection = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
+
   // Grouping every session by owner once per list beats rescanning `all` inside each agent card.
   const allSessionIdsByOwner = useMemo(() => {
     const byOwner = new Map<string, string[]>()
@@ -538,6 +551,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     return byOwner
   }, [all])
+
   useSyncPortalBackendProjects(gatewayState, agents.agents, agents.sessionsByAgent, activeConnection, activeProfile)
 
   // When a user clicked "+" / "New chat" inside a project:
@@ -571,6 +585,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       }
 
       const selectedOwner = knownSessionOwner(all, selectedStoredSessionId)
+
       const ownerMatches =
         !selectedOwner ||
         (typeof selectedOwner === 'string'
@@ -607,6 +622,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
       if (fresh) {
         claimPendingPortalProjectSession(pendingProjectNewChat.owner, fresh.id)
+
         break
       }
     }
@@ -635,6 +651,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         screenChromePx: screenPx,
         sectionsHeight: Math.round(sectionsEl.clientHeight)
       }
+
       setLayoutMetrics(prev =>
         Math.abs(prev.sectionsHeight - next.sectionsHeight) >= 8 ||
         Math.abs(prev.agentsViewportHeight - next.agentsViewportHeight) >= 8 ||
@@ -656,6 +673,65 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return () => observer.disconnect()
   }, [agents.agents.length, botModeLoaded, pinned.length, sectionsEl])
   const searching = Boolean(query.trim())
+  // Multi-selection (⇧/⌘ clicks on rows — shared atom with the classic sidebar).
+  // The rows own the mutations; the sidebar reads it for the bulk bar and
+  // answers Escape.
+  const rowSelection = useStore($sidebarRowSelection)
+  const selectionCount = rowSelection.selected.size
+
+  useEffect(() => {
+    if (selectionCount === 0) {
+      return
+    }
+
+    const onKeyDown = (event: WindowEventMap['keydown']) => {
+      if (event.key !== 'Escape') {
+        return
+      }
+
+      // Escape inside a text field (search, rename) belongs to that field.
+      const target = event.target as HTMLElement | null
+
+      if (target && (target.isContentEditable || /^(input|textarea|select)$/i.test(target.tagName))) {
+        return
+      }
+
+      $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
+    }
+
+    document.addEventListener('keydown', onKeyDown)
+
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [selectionCount])
+
+  // Bulk verbs for the shift/⌘ selection: the same per-session callbacks the
+  // rows use, in selection order, with the selection cleared up front (the
+  // verbs are fire-and-forget). The bulk bar calls archiveSelectedRows; the
+  // row menus get these through context so a right-click on a selected row
+  // acts on the WHOLE selection (session-actions-menu.tsx).
+  const rowBatchActions = useMemo<RowSelectionBatchActions>(() => {
+    const dispatch = (keys: ReadonlySet<string>, verb: (id: string, row?: SessionInfo) => void) => {
+      const list = [...keys]
+
+      $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
+
+      for (const key of list) {
+        const row = all.find(candidate => sessionRowKey(candidate) === key)
+
+        if (row) {
+          verb(row.id, row)
+        }
+      }
+    }
+
+    return {
+      archiveRows: keys => dispatch(keys, shared.onArchiveSession),
+      deleteRows: keys => dispatch(keys, shared.onDeleteSession)
+    }
+  }, [all, shared.onArchiveSession, shared.onDeleteSession])
+
+  const archiveSelectedRows = () => rowBatchActions.archiveRows($sidebarRowSelection.get().selected)
+
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed
   const settled = quiet && rows.length === 0
@@ -696,6 +772,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       screenChromePx: layoutMetrics.screenChromePx,
       sectionsHeight: layoutMetrics.sectionsHeight
     })
+
     return (
       <>
         {nothingFound && (
@@ -706,10 +783,32 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         <div
           aria-busy={snapshotRefreshing || undefined}
           className="portal-sidebar-sections"
+          // One shift-click range scope: ranges extend over the rows actually
+          // rendered here, in DOM order (selection.ts `visibleSidebarRowKeys`).
+          data-sidebar-selection-scope=""
           hidden={nothingFound}
           onKeyDown={moveRowFocus}
           ref={setSectionsEl}
         >
+          {selectionCount > 1 && (
+            <div className="flex items-center gap-2 px-2 py-1 text-ds-meta">
+              <span className="tabular-nums text-(--ui-text-secondary)">{t.sidebar.selectedCount(selectionCount)}</span>
+              <button
+                className="text-(--ui-text-tertiary) hover:text-foreground"
+                onClick={archiveSelectedRows}
+                type="button"
+              >
+                {t.sidebar.row.archive}
+              </button>
+              <button
+                className="text-(--ui-text-tertiary) hover:text-foreground"
+                onClick={() => $sidebarRowSelection.set(EMPTY_ROW_SELECTION)}
+                type="button"
+              >
+                {t.sidebar.row.clearSelection}
+              </button>
+            </div>
+          )}
           {pinned.length > 0 ? (
             <SimplifiedPinnedSessions
               {...shared}
@@ -746,11 +845,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const extraChats = extraChatsByAgent[key] ?? 0
               const baseLimit = dynamicLimits[key] ?? AGENT_CHAT_CAP
               const agentProjects = agentPortalProjectsFor(allProjects, owner)
+
               // A resting agent list leaves pinned chats to the Pinned section above it, so its
               // rows and its cap count unpinned chats only; a search still lists every match.
               const listedSessions = searching
                 ? sessions
                 : sessions.filter(row => !shared.pinnedIds.has(sessionRowKey(row)))
+
               const ordered = sortPortalSessions(listedSessions, ordering, dotStates, chatOrder[key])
               const backendSupportsProjectId = ownerSupportsProjectMembership(owner, sessions, backendSupport)
               const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
@@ -785,6 +886,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const projectHydrated = new Map<string, boolean>()
               const projectLoading = new Map<string, boolean>()
               const projectFailed = new Map<string, boolean>()
+
               const filterProjectRow =
                 statusFilter.length > 0
                   ? (row: (typeof ordered)[number]) => filterPortalSessions([row], statusFilter, dotStates).length > 0
@@ -814,6 +916,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     removedIds: removedSessionIds,
                     searching
                   })
+
                   const sortedProjectSessions = sortPortalSessions(view.sessions, ordering, dotStates, chatOrder[key])
                   sessionsByProject.set(project.id, sortedProjectSessions)
                   projectCounts.set(project.id, view.count)
@@ -895,6 +998,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }
 
   return (
+    <RowSelectionBatchActionsContext.Provider value={rowBatchActions}>
     <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar">
       <SidebarContent className="portal-sidebar-content">
         <PortalSidebarHead search={searchBox} />
@@ -951,5 +1055,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       <PortalSidebarLiveRegion sessions={all} />
       <PortalSubagentPopoverHost />
     </Sidebar>
+    </RowSelectionBatchActionsContext.Provider>
   )
 }
