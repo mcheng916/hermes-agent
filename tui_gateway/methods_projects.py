@@ -3,7 +3,15 @@ Bodies are rebound onto server.py's globals at install (method_ctx.bind_module).
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:  # server.py globals that bind_module rebinds into this module at install
+    from typing import Any
+
+    def _ok(rid: Any, result: dict) -> dict: ...
+    def _err(rid: Any, code: int, message: Any) -> dict: ...
 
 _registry = HandlerRegistry()
 method = _registry.method

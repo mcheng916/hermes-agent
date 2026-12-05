@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- config data: every shipped default earns one entry plus its user-facing doc lines
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing

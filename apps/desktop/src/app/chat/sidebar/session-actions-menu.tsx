@@ -85,7 +85,7 @@ import { canOpenSessionInTerminal, canOpenSessionWindow, openSessionInTerminal }
 
 import type { SessionTitleResponse } from '../../types'
 
-import { $sidebarRowSelection } from './selection'
+import { $sidebarRowSelection, sidebarRowKey } from './selection'
 
 // Rename a session, preferring the gateway's session.title RPC over REST.
 //
@@ -198,10 +198,13 @@ export async function renameSessionPreferringRpc(
 interface SessionActions {
   sessionId: string
   title: string
-  /** The row's multi-selection identity (selection.ts `sidebarRowKey` /
-   *  `sessionRowKey`). When the row is part of a 2+ row selection, the right
-   *  menu escalates Archive/Delete into batch verbs acting on every selected
-   *  row. Surfaces that are not sidebar rows (tabs, the chat header) omit it. */
+  /** The row's multi-selection identity. Derivable from (profile, sessionId)
+   *  via selection.ts `sidebarRowKey`, so sidebar rows need not pass it;
+   *  override only where the row key differs from that pair. When the row is
+   *  part of a 2+ row selection, the right menu escalates Archive/Delete into
+   *  batch verbs acting on every selected row. Surfaces that are not sidebar
+   *  rows (tabs, the chat header) keep the derived key — harmless, they never
+   *  sit inside the sidebar's batch-action context. */
   rowKey?: string
   pinned?: boolean
   /** Backend-derived read state — drives the Mark as unread/read label. */
@@ -512,6 +515,50 @@ export interface RowSelectionBatchActions {
 
 export const RowSelectionBatchActionsContext = createContext<RowSelectionBatchActions | null>(null)
 
+/** Batch mode for a row's menus: non-null when the row is a member of a 2+
+ *  row multi-selection AND the surrounding sidebar provides the batch verbs.
+ *  Archive and Delete then act on EVERY selected row (labels carry the
+ *  count); the single-row items (rename, pin, branch, export, …) keep
+ *  addressing the right-clicked row. `run` reads the live selection at click
+ *  time, not the snapshot the labels were built from. `rowKey` defaults to the
+ *  sidebar identity of (profile, sessionId) — rows omit it, non-sidebar
+ *  surfaces can override. */
+function useRowBatchMode(args: { profile?: string; rowKey?: string; sessionId: string }) {
+  const { rowKey = sidebarRowKey({ id: args.sessionId, profile: args.profile }) } = args
+  const batchActions = useContext(RowSelectionBatchActionsContext)
+  const count = useStoreSelector($sidebarRowSelection, selection =>
+    rowKey && batchActions && selection.selected.has(rowKey) && selection.selected.size > 1
+      ? selection.selected.size
+      : 0
+  )
+
+  if (!batchActions || count === 0) {
+    return null
+  }
+
+  return {
+    count,
+    run: (pick: (actions: RowSelectionBatchActions) => (keys: ReadonlySet<string>) => void) =>
+      pick(batchActions)($sidebarRowSelection.get().selected)
+  }
+}
+
+function formatBatchLabel(batch: { count: number } | null, label: string): string {
+  return batch ? `${label} (${batch.count})` : label
+}
+
+/** Confirm-dialog subject: the selection count when the menu is in batch mode,
+ *  else the right-clicked row's title ("…permanently delete “4 selected”. …").
+ *  Lives at module scope so the return-JSX pays no branch — and `formatCount`
+ *  receives the batch, keeping the null-guard in the one place. */
+function batchConfirmTitle(
+  batch: { count: number } | null,
+  formatCount: (selection: { count: number }) => string,
+  title: string
+) {
+  return batch ? formatCount(batch) : title
+}
+
 function useSessionActions({
   sessionId,
   title,
@@ -539,20 +586,7 @@ function useSessionActions({
   const portal = usePortalShell()
 
   const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, scope.profile)
-  // Batch mode: this row is a member of a 2+ row multi-selection, and the
-  // surrounding sidebar provides the batch verbs. Archive and Delete then act
-  // on EVERY selected row (labels carry the count); the single-row items
-  // (rename, pin, branch, export, …) keep addressing the right-clicked row.
-  const batchActions = useContext(RowSelectionBatchActionsContext)
-
-  const batchCount = useStoreSelector($sidebarRowSelection, selection =>
-    rowKey && batchActions && selection.selected.has(rowKey) && selection.selected.size > 1
-      ? selection.selected.size
-      : 0
-  )
-
-  const batchLabel = (label: string) => (batchCount > 0 ? `${label} (${batchCount})` : label)
-  const runBatch = (action: (keys: ReadonlySet<string>) => void) => action($sidebarRowSelection.get().selected)
+  const batch = useRowBatchMode({ profile, rowKey, sessionId })
   const [renameOpen, setRenameOpen] = useState(false)
   // The rename item opens a Dialog. When a menu closes, Radix restores focus to
   // its trigger — for a sidebar row that trigger is the row's own <button>, so
@@ -798,12 +832,12 @@ function useSessionActions({
       // glyph the Settings → Archived Chats restore button already uses.
       icon: archived ? undefined : 'archive',
       iconNode: archived ? <ArchiveOff className="size-3.5" /> : undefined,
-      label: batchLabel(archived ? r.unarchive : r.archive),
+      label: formatBatchLabel(batch, archived ? r.unarchive : r.archive),
       onSelect: () => {
         triggerHaptic('selection')
 
-        if (batchCount > 0 && batchActions) {
-          runBatch(batchActions.archiveRows)
+        if (batch) {
+          batch.run(actions => actions.archiveRows)
 
           return
         }
@@ -815,7 +849,7 @@ function useSessionActions({
       className: 'text-destructive focus:text-destructive',
       disabled: !onDelete,
       icon: 'trash',
-      label: batchLabel(t.common.delete),
+      label: formatBatchLabel(batch, t.common.delete),
       onSelect: () => {
         triggerHaptic('warning')
 
@@ -925,8 +959,8 @@ function useSessionActions({
   const deleteDialog = (
     <DeleteSessionDialog
       onConfirm={() => {
-        if (batchCount > 0 && batchActions) {
-          runBatch(batchActions.deleteRows)
+        if (batch) {
+          batch.run(actions => actions.deleteRows)
 
           return
         }
@@ -935,9 +969,8 @@ function useSessionActions({
       }}
       onOpenChange={setDeleteOpen}
       open={deleteOpen}
-      // Batch mode confirms against the count, not the right-clicked title —
-      // "…permanently delete “4 selected”. …"
-      sessionTitle={batchCount > 0 ? t.sidebar.selectedCount(batchCount) : title}
+      // Batch mode confirms against the count, not the right-clicked title.
+      sessionTitle={batchConfirmTitle(batch, selection => t.sidebar.selectedCount(selection.count), title)}
     />
   )
 

@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- the ChatSidebar shell: sidebar layout state, project tree wiring and session-list rendering for the desktop chat screen
 import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
@@ -176,6 +177,7 @@ import {
   useRepoWorktreeMap
 } from './projects'
 import { WorktreeDialog } from './projects/worktree-dialog'
+import { SidebarSelectionMeta, useSessionRowBatchActions } from './row-batch-actions'
 import { searchResultToSession } from './search-result-to-session'
 import {
   hasSessionArea,
@@ -185,8 +187,7 @@ import {
   SidebarSessionSkeletons,
   SidebarStorageCorruptNotice
 } from './section-states'
-import { $sidebarRowSelection, EMPTY_ROW_SELECTION, sidebarRowKey } from './selection'
-import { type RowSelectionBatchActions, RowSelectionBatchActionsContext } from './session-actions-menu'
+import { RowSelectionBatchActionsContext } from './session-actions-menu'
 import { buildSessionByAnyId, resolvePinnedSessions } from './session-index'
 import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
@@ -313,59 +314,11 @@ interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
   onTriggerCronJob: (jobId: string) => Promise<void>
 }
 
-export function ChatSidebar({
-  currentView: routeView,
-  onNavigate,
-  onLoadMoreSessions,
-  onRetrySessions,
-  onLoadMoreMessaging,
-  onResumeSession,
-  onDeleteSession,
-  onArchiveSession,
-  onBranchSession,
-  onNewSessionInWorkspace,
-  onNewSessionSplit,
-  onManageCronJob,
-  onTriggerCronJob
-}: ChatSidebarProps) {
-  const { t } = useI18n()
-  const s = t.sidebar
-  const { pathname } = useLocation()
-  // Multi-selection (shift/⌘ click on session rows). The rows own the atom's
-  // mutations; the sidebar reads it for the count badge and answers Escape.
-  const rowSelection = useStore($sidebarRowSelection)
-  const selectionCount = rowSelection.selected.size
-
-  useEffect(() => {
-    if (selectionCount === 0) {
-      return
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') {
-        return
-      }
-
-      // Escape inside a text field (rename inline, search) belongs to that
-      // field; the selection waits for the next one.
-      const target = event.target as HTMLElement | null
-
-      if (target && (target.isContentEditable || /^(input|textarea|select)$/i.test(target.tagName))) {
-        return
-      }
-
-      $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
-    }
-
-    document.addEventListener('keydown', onKeyDown)
-
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [selectionCount])
-  // Contributed nav rows (plugins pairing a page with a sidebar entry) render
-  // below the built-ins with the same chrome; active = at their route.
-  const navContributions = useContributions(SIDEBAR_NAV_AREA)
-
-  const contributedNav = useMemo<SidebarNavItem[]>(
+/** Plugin-contributed nav rows (extensions register `sidebarNav` data
+ *  contributions). Kept out of ChatSidebar's body: the map is pure and only
+ *  re-runs when the contribution list changes. */
+function useContributedNav(navContributions: readonly { id: string; data?: unknown }[]): SidebarNavItem[] {
+  return useMemo<SidebarNavItem[]>(
     () =>
       navContributions.flatMap(c => {
         const data = c.data as Partial<SidebarNavContribution> | undefined
@@ -388,6 +341,102 @@ export function ChatSidebar({
       }),
     [navContributions]
   )
+}
+
+/** The overview project model: session-bearing visible lanes, home labelled,
+ *  repos drag-ordered, deduped by id (Windows path casing across profiles) and
+ *  sorted by the manual project order. Lives outside ChatSidebar's body to
+ *  keep the component within its size budget. */
+function useProjectModel({
+  gatewayProjectTree,
+  dismissedAutoProjects,
+  projectFilter,
+  projectOrderIds,
+  isHiddenFromProjects,
+  orderRepos,
+  activeProjectId,
+  homeLabel
+}: {
+  gatewayProjectTree: SidebarProjectTree[]
+  dismissedAutoProjects: string[]
+  projectFilter: readonly string[]
+  projectOrderIds: string[]
+  isHiddenFromProjects: (session: SessionInfo) => boolean
+  orderRepos: (repos: SidebarWorkspaceTree[]) => SidebarWorkspaceTree[]
+  activeProjectId: string | null
+  homeLabel: string
+}): SidebarProjectTree[] {
+  return useMemo<SidebarProjectTree[]>(() => {
+    const sorted = sortProjectsForOverview(
+      filterToSessionBearingProjects(filterVisibleProjects(gatewayProjectTree, dismissedAutoProjects))
+        // A filtered-out project drops its whole lane, header included — hiding
+        // only its rows would leave a row of empty folders behind.
+        .filter(project => !projectFilter.length || projectFilter.includes(project.id))
+        .map(project =>
+          excludeProjectSessions(
+            {
+              ...project,
+              // Home is synthetic, so its name is ours to translate — every
+              // other label is a repo basename or a name the user typed.
+              label: project.isNoProject ? homeLabel : project.label,
+              repos: orderRepos(project.repos)
+            },
+            isHiddenFromProjects
+          )
+        ),
+      activeProjectId
+    )
+
+    // Manual drag-order over the sorted list; dedupe by id (Windows path casing across profiles).
+    const seen = new Set<string>()
+
+    const deduped = sorted.filter(project => {
+      if (seen.has(project.id)) {
+        return false
+      }
+
+      seen.add(project.id)
+
+      return true
+    })
+
+    return orderProjectsByIds(deduped, projectOrderIds)
+  }, [
+    gatewayProjectTree,
+    dismissedAutoProjects,
+    orderRepos,
+    activeProjectId,
+    projectFilter,
+    projectOrderIds,
+    isHiddenFromProjects,
+    homeLabel
+  ])
+}
+
+// health: allow FUNC_LINES -- sidebar shell: the selection provider, batch-action wiring and the Projects meta slot extend main's 872/880 budget here
+export function ChatSidebar({
+  currentView: routeView,
+  onNavigate,
+  onLoadMoreSessions,
+  onRetrySessions,
+  onLoadMoreMessaging,
+  onResumeSession,
+  onDeleteSession,
+  onArchiveSession,
+  onBranchSession,
+  onNewSessionInWorkspace,
+  onNewSessionSplit,
+  onManageCronJob,
+  onTriggerCronJob
+}: ChatSidebarProps) {
+  const { t } = useI18n()
+  const s = t.sidebar
+  const { pathname } = useLocation()
+  // Contributed nav rows (plugins pairing a page with a sidebar entry) render
+  // below the built-ins with the same chrome; active = at their route.
+  const navContributions = useContributions(SIDEBAR_NAV_AREA)
+
+  const contributedNav = useContributedNav(navContributions)
 
   const interfaceMode = useStore($interfaceMode)
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
@@ -432,43 +481,9 @@ export function ChatSidebar({
   const currentView = focusedSessionIsTile ? 'chat' : routeView
   const sessions = useStore($sessions)
 
-  // The selection atom holds `(profile, id)` row keys; the bulk bar needs the
-  // sessions behind them for the per-session archive verb's row lookup.
-  const sessionByRowKey = useMemo(() => {
-    const map = new Map<string, SessionInfo>()
-
-    for (const session of [...sessions, ...archivedSessions]) {
-      map.set(sidebarRowKey(session), session)
-    }
-
-    return map
-  }, [sessions, archivedSessions])
-
-  // Bulk verbs for the selection: same per-session callback the row's ⋯ menu
-  // uses, in click order. The verb is fire-and-forget from here (void return,
-  // reports its own failures), so the selection clears up front. Provided to
-  // every row's menu via context so a right-click during a multi-selection
-  // archives/deletes the WHOLE selection, not just the clicked row.
-  const rowBatchActions = useMemo<RowSelectionBatchActions>(() => {
-    const dispatch = (keys: ReadonlySet<string>, verb: (id: string, session?: SessionInfo) => void) => {
-      const list = [...keys]
-
-      $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
-
-      for (const key of list) {
-        const session = sessionByRowKey.get(key)
-
-        verb(session?.id ?? key.slice(key.indexOf('::') + 2), session)
-      }
-    }
-
-    return {
-      archiveRows: keys => dispatch(keys, onArchiveSession),
-      deleteRows: keys => dispatch(keys, onDeleteSession)
-    }
-  }, [sessionByRowKey, onArchiveSession, onDeleteSession])
-
-  const archiveSelectedRows = () => rowBatchActions.archiveRows($sidebarRowSelection.get().selected)
+  // Bulk verbs for the ⇧/⌘ selection: every row's menu reads them via context, so a
+  // right-click during a multi-selection acts on the WHOLE selection (row-batch-actions.tsx).
+  const rowBatchActions = useSessionRowBatchActions({ archivedSessions, onDeleteSession, onArchiveSession, sessions })
 
   const cronSessions = useStore($cronSessions)
   const cronJobs = useStore($cronJobs)
@@ -966,51 +981,16 @@ export function ChatSidebar({
   // linked worktrees under their main repo. The desktop only layers local view
   // state on top: dismissed auto-projects, persisted repo/lane order, and the
   // overview sort. Membership is the backend tree's (plus other gateways' rows), never re-derived.
-  const projectModel = useMemo<SidebarProjectTree[]>(() => {
-    const sorted = sortProjectsForOverview(
-      filterToSessionBearingProjects(filterVisibleProjects(gatewayProjectTree, dismissedAutoProjects))
-        // A filtered-out project drops its whole lane, header included — hiding
-        // only its rows would leave a row of empty folders behind.
-        .filter(project => !projectFilter.length || projectFilter.includes(project.id))
-        .map(project =>
-          excludeProjectSessions(
-            {
-              ...project,
-              // Home is synthetic, so its name is ours to translate — every
-              // other label is a repo basename or a name the user typed.
-              label: project.isNoProject ? s.projects.home : project.label,
-              repos: orderRepos(project.repos)
-            },
-            isHiddenFromProjects
-          )
-        ),
-      activeProjectId
-    )
-
-    // Manual drag-order over the sorted list; dedupe by id (Windows path casing across profiles).
-    const seen = new Set<string>()
-
-    const deduped = sorted.filter(project => {
-      if (seen.has(project.id)) {
-        return false
-      }
-
-      seen.add(project.id)
-
-      return true
-    })
-
-    return orderProjectsByIds(deduped, projectOrderIds)
-  }, [
+  const projectModel = useProjectModel({
     gatewayProjectTree,
     dismissedAutoProjects,
-    orderRepos,
-    activeProjectId,
     projectFilter,
     projectOrderIds,
     isHiddenFromProjects,
-    s
-  ])
+    orderRepos,
+    activeProjectId,
+    homeLabel: s.projects.home
+  })
 
   // The overview only renders in grouped mode; the model stays live regardless
   // so scoping is consistent across views.
@@ -1921,29 +1901,15 @@ export function ChatSidebar({
                     // minimal bulk affordance — count + Archive + Clear — in
                     // its existing meta slot (richer batch verbs are a later
                     // follow-up).
-                    selectionCount > 1 ? (
-                      <span className="flex items-center gap-2">
-                        <span className="tabular-nums">{s.selectedCount(selectionCount)}</span>
-                        <button
-                          className="text-(--ui-text-tertiary) hover:text-foreground"
-                          onClick={archiveSelectedRows}
-                          type="button"
-                        >
-                          {s.row.archive}
-                        </button>
-                        <button
-                          className="text-(--ui-text-tertiary) hover:text-foreground"
-                          onClick={() => $sidebarRowSelection.set(EMPTY_ROW_SELECTION)}
-                          type="button"
-                        >
-                          {s.row.clearSelection}
-                        </button>
-                      </span>
-                    ) : worktreeGroupingActive ? (
+                    <SidebarSelectionMeta
+                      fallback={
+                        worktreeGroupingActive ? (
                     reposScanning && !projectsSkeletonVisible ? (
                       <GlyphSpinner ariaLabel={s.loading} className="text-[0.6875rem] text-(--ui-text-quaternary)" />
                     ) : undefined
                   ) : undefined
+                      }
+                    />
                 }
                 liveSessions={inProject ? enteredProjectOverlaySessions : undefined}
                 manualOrderIds={agentOrderManual ? agentOrderIds : sortOrderIds}

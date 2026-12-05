@@ -2,11 +2,10 @@ import './portal-sidebar.css'
 import './portal-sidebar-indicators.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from 'react'
+import { type ComponentProps, type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
-import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
   $portalAgentChatOrder,
@@ -52,9 +51,9 @@ import { SidebarLoadMoreRow } from '../load-more-row'
 import { ProjectDialog } from '../project-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
+import { RowSelectionBatchBar, type SelectionRow, useRowSelectionBatchActions } from '../row-batch-actions'
 import { SidebarLoadErrorState, SidebarSessionSkeletons, SidebarStorageCorruptNotice } from '../section-states'
-import { $sidebarRowSelection, EMPTY_ROW_SELECTION } from '../selection'
-import { type RowSelectionBatchActions, RowSelectionBatchActionsContext } from '../session-actions-menu'
+import { RowSelectionBatchActionsContext } from '../session-actions-menu'
 import { SimplifiedAgentList } from '../simplified-agent-list'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
@@ -673,64 +672,33 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return () => observer.disconnect()
   }, [agents.agents.length, botModeLoaded, pinned.length, sectionsEl])
   const searching = Boolean(query.trim())
-  // Multi-selection (⇧/⌘ clicks on rows — shared atom with the classic sidebar).
-  // The rows own the mutations; the sidebar reads it for the bulk bar and
-  // answers Escape.
-  const rowSelection = useStore($sidebarRowSelection)
-  const selectionCount = rowSelection.selected.size
-
-  useEffect(() => {
-    if (selectionCount === 0) {
-      return
-    }
-
-    const onKeyDown = (event: WindowEventMap['keydown']) => {
-      if (event.key !== 'Escape') {
-        return
-      }
-
-      // Escape inside a text field (search, rename) belongs to that field.
-      const target = event.target as HTMLElement | null
-
-      if (target && (target.isContentEditable || /^(input|textarea|select)$/i.test(target.tagName))) {
-        return
-      }
-
-      $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
-    }
-
-    document.addEventListener('keydown', onKeyDown)
-
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [selectionCount])
-
-  // Bulk verbs for the shift/⌘ selection: the same per-session callbacks the
-  // rows use, in selection order, with the selection cleared up front (the
-  // verbs are fire-and-forget). The bulk bar calls archiveSelectedRows; the
-  // row menus get these through context so a right-click on a selected row
-  // acts on the WHOLE selection (session-actions-menu.tsx).
-  const rowBatchActions = useMemo<RowSelectionBatchActions>(() => {
-    const dispatch = (keys: ReadonlySet<string>, verb: (id: string, row?: SessionInfo) => void) => {
-      const list = [...keys]
-
-      $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
-
-      for (const key of list) {
+  // Multi-selection (⇧/⌘ clicks on rows — shared atom with the classic
+  // sidebar). The rows own the mutations; the shared shell wiring
+  // (row-batch-actions.tsx) tracks the count, answers Escape, and builds the
+  // bulk verbs; the row menus get them through context so a right-click on a
+  // selected row acts on the WHOLE selection (session-actions-menu.tsx).
+  const rowsForSelection = useMemo(
+    () => (keys: ReadonlySet<string>) =>
+      [...keys].flatMap(key => {
         const row = all.find(candidate => sessionRowKey(candidate) === key)
 
-        if (row) {
-          verb(row.id, row)
-        }
-      }
-    }
+        return row ? [{ id: row.id, session: row }] : []
+      }),
+    [all]
+  )
 
-    return {
-      archiveRows: keys => dispatch(keys, shared.onArchiveSession),
-      deleteRows: keys => dispatch(keys, shared.onDeleteSession)
-    }
-  }, [all, shared.onArchiveSession, shared.onDeleteSession])
+  const { onArchiveSession: archivePortalRow, onDeleteSession: deletePortalRow } = shared
+  const archiveSelectionRow = useCallback(
+    (row: SelectionRow) => archivePortalRow(row.id, row.session),
+    [archivePortalRow]
+  )
+  const deleteSelectionRow = useCallback((row: SelectionRow) => deletePortalRow(row.id, row.session), [deletePortalRow])
 
-  const archiveSelectedRows = () => rowBatchActions.archiveRows($sidebarRowSelection.get().selected)
+  const { actions: rowBatchActions } = useRowSelectionBatchActions({
+    archiveRow: archiveSelectionRow,
+    deleteRow: deleteSelectionRow,
+    rowsFor: rowsForSelection
+  })
 
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed
@@ -790,25 +758,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           onKeyDown={moveRowFocus}
           ref={setSectionsEl}
         >
-          {selectionCount > 1 && (
-            <div className="flex items-center gap-2 px-2 py-1 text-ds-meta">
-              <span className="tabular-nums text-(--ui-text-secondary)">{t.sidebar.selectedCount(selectionCount)}</span>
-              <button
-                className="text-(--ui-text-tertiary) hover:text-foreground"
-                onClick={archiveSelectedRows}
-                type="button"
-              >
-                {t.sidebar.row.archive}
-              </button>
-              <button
-                className="text-(--ui-text-tertiary) hover:text-foreground"
-                onClick={() => $sidebarRowSelection.set(EMPTY_ROW_SELECTION)}
-                type="button"
-              >
-                {t.sidebar.row.clearSelection}
-              </button>
-            </div>
-          )}
+          <RowSelectionBatchBar className="px-2 py-1 text-ds-meta" />
           {pinned.length > 0 ? (
             <SimplifiedPinnedSessions
               {...shared}
